@@ -36,6 +36,7 @@ pub struct CheckRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outcome {
     pub task_type: String,
     #[serde(default)]
@@ -44,6 +45,7 @@ pub struct Outcome {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Metrics {
     pub samples: u64,
     pub failures: u64,
@@ -57,6 +59,7 @@ impl Metrics {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct State {
     pub version: u32,
     #[serde(default)]
@@ -121,6 +124,7 @@ pub fn confidence_bucket(confidence: f64) -> Result<String, GateError> {
 }
 
 pub fn record_outcome(state: &mut State, outcome: Outcome) -> Result<(), GateError> {
+    validate_state(state)?;
     validate_nonempty("task_type", &outcome.task_type)?;
     if let Some(confidence) = outcome.confidence {
         validate_confidence(confidence)?;
@@ -136,13 +140,26 @@ pub fn record_outcome(state: &mut State, outcome: Outcome) -> Result<(), GateErr
         .or_default()
         .entry(bucket)
         .or_default();
-    metrics.samples += 1;
+    let samples = metrics.samples.checked_add(1).ok_or_else(|| {
+        GateError::State("state sample count overflow; refusing to record outcome".into())
+    })?;
+    let mut failures = metrics.failures;
+    let mut confident_failures = metrics.confident_failures;
     if !outcome.correct {
-        metrics.failures += 1;
+        failures = failures.checked_add(1).ok_or_else(|| {
+            GateError::State("state failure count overflow; refusing to record outcome".into())
+        })?;
         if outcome.confidence.is_some_and(|value| value >= 0.75) {
-            metrics.confident_failures += 1;
+            confident_failures = confident_failures.checked_add(1).ok_or_else(|| {
+                GateError::State(
+                    "state confident failure count overflow; refusing to record outcome".into(),
+                )
+            })?;
         }
     }
+    metrics.samples = samples;
+    metrics.failures = failures;
+    metrics.confident_failures = confident_failures;
     Ok(())
 }
 
@@ -151,6 +168,12 @@ pub fn check(
     config: GateConfig,
     request: &CheckRequest,
 ) -> Result<DecisionResponse, GateError> {
+    validate_state(state)?;
+    if config.minimum_samples == 0 {
+        return Err(GateError::State(
+            "minimum_samples must be greater than zero".into(),
+        ));
+    }
     validate_nonempty("task_type", &request.task_type)?;
     validate_nonempty("tool", &request.tool)?;
     if let Some(confidence) = request.confidence {
@@ -235,16 +258,12 @@ pub fn load_state(path: &Path) -> Result<State, GateError> {
         .map_err(|error| GateError::State(format!("cannot read {}: {error}", path.display())))?;
     let state: State = serde_json::from_str(&text)
         .map_err(|error| GateError::State(format!("cannot parse {}: {error}", path.display())))?;
-    if state.version != STATE_VERSION {
-        return Err(GateError::State(format!(
-            "unsupported state version {} (expected {STATE_VERSION})",
-            state.version
-        )));
-    }
+    validate_state(&state)?;
     Ok(state)
 }
 
 pub fn save_state(path: &Path, state: &State) -> Result<(), GateError> {
+    validate_state(state)?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -252,6 +271,7 @@ pub fn save_state(path: &Path, state: &State) -> Result<(), GateError> {
             GateError::State(format!("cannot create {}: {error}", parent.display()))
         })?;
     }
+
     let json = serde_json::to_string_pretty(state)
         .map_err(|error| GateError::State(format!("cannot encode state: {error}")))?;
     let temporary = path.with_extension("tmp");
@@ -259,6 +279,33 @@ pub fn save_state(path: &Path, state: &State) -> Result<(), GateError> {
         GateError::State(format!("cannot write {}: {error}", temporary.display()))
     })?;
     replace_file(&temporary, path)
+}
+
+fn validate_state(state: &State) -> Result<(), GateError> {
+    if state.version != STATE_VERSION {
+        return Err(GateError::State(format!(
+            "unsupported state version {} (expected {STATE_VERSION})",
+            state.version
+        )));
+    }
+    for (task_type, buckets) in &state.task_types {
+        if task_type.trim().is_empty() {
+            return Err(GateError::State("state contains an empty task type".into()));
+        }
+        for (bucket, metrics) in buckets {
+            if bucket.trim().is_empty() {
+                return Err(GateError::State(format!(
+                    "state contains an empty confidence bucket for task {task_type}"
+                )));
+            }
+            if metrics.failures > metrics.samples || metrics.confident_failures > metrics.failures {
+                return Err(GateError::State(format!(
+                    "invalid metrics for task {task_type} bucket {bucket}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -500,5 +547,56 @@ mod tests {
         let response = check(&state, GateConfig::default(), &request).unwrap();
         assert_eq!(response.decision, Decision::Allow);
         assert!(response.reason.contains("override"));
+    }
+
+    #[test]
+    fn invalid_state_and_zero_sample_config_fail_closed() {
+        let mut state = state_with("migration", 0.95, 1, 1);
+        state
+            .task_types
+            .get_mut("migration")
+            .unwrap()
+            .get_mut("0.9-1.0")
+            .unwrap()
+            .failures = 2;
+        let request = CheckRequest {
+            task_type: "migration".into(),
+            tool: "reader".into(),
+            risk: Risk::Read,
+            confidence: Some(0.95),
+            user_override: None,
+        };
+        assert!(check(&state, GateConfig::default(), &request).is_err());
+
+        let state = State::default();
+        assert!(check(&state, GateConfig { minimum_samples: 0 }, &request).is_err());
+    }
+
+    #[test]
+    fn counter_overflow_does_not_wrap() {
+        let mut state = State::default();
+        state
+            .task_types
+            .entry("migration".into())
+            .or_default()
+            .insert(
+                "0.9-1.0".into(),
+                Metrics {
+                    samples: u64::MAX,
+                    failures: 0,
+                    confident_failures: 0,
+                },
+            );
+        let error = record_outcome(
+            &mut state,
+            Outcome {
+                task_type: "migration".into(),
+                confidence: Some(0.95),
+                correct: true,
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("overflow"));
+        assert_eq!(state.task_types["migration"]["0.9-1.0"].samples, u64::MAX);
     }
 }

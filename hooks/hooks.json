@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agent-escalation-gate claude-hook --state .agent-escalation-gate.json"
+            "command": "agent-escalation-gate claude-hook"
           }
         ]
       }

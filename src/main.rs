@@ -120,10 +120,26 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), serde_json::Error> {
 
 fn parse_state_path(mut arguments: impl Iterator<Item = String>) -> Result<PathBuf, String> {
     match (arguments.next(), arguments.next(), arguments.next()) {
-        (None, None, None) => Ok(PathBuf::from("agent-escalation-gate-state.json")),
+        (None, None, None) => default_state_path(),
         (Some(flag), Some(path), None) if flag == "--state" => Ok(PathBuf::from(path)),
         _ => Err("expected optional --state <path>".to_owned()),
     }
+}
+
+fn default_state_path() -> Result<PathBuf, String> {
+    if let Some(path) = env::var_os("AGENT_ESCALATION_GATE_STATE") {
+        if !path.is_empty() {
+            return Ok(PathBuf::from(path));
+        }
+    }
+    let root = env::var_os("LOCALAPPDATA")
+        .or_else(|| env::var_os("APPDATA"))
+        .or_else(|| env::var_os("HOME"))
+        .or_else(|| env::var_os("USERPROFILE"))
+        .ok_or("cannot determine a host-owned state directory")?;
+    Ok(PathBuf::from(root)
+        .join(".agent-escalation-gate")
+        .join("state.json"))
 }
 
 fn usage() -> String {

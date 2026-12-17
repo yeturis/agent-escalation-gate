@@ -75,7 +75,12 @@ For a generic hook, interpret `decision` as:
 - `escalate`: require a stronger authorization or a separate reviewer.
 
 Hook failure on malformed input is reported on stderr with a nonzero exit.
-State is local JSON and the plugin performs no network operations.
+State is local JSON and the plugin performs no network operations. The default
+state path is a host-owned user-data location:
+`$AGENT_ESCALATION_GATE_STATE` when set, otherwise a
+`.agent-escalation-gate/state.json` file below the platform user data or home
+directory. Invalid counter relationships, unsupported versions, and counter
+overflows are rejected before a decision or update.
 
 ## Claude Code plugin
 
@@ -83,6 +88,8 @@ Build `cargo build --release` and put `target/release/agent-escalation-gate` on
 the host `PATH`. The included `.claude-plugin/plugin.json` and `hooks/hooks.json`
 register `PreToolUse`. The host can set `AGENT_TASK_TYPE` and `AGENT_CONFIDENCE`
 from trusted context; they are not read from model-controlled tool input.
+The bundled hook intentionally omits `--state`, so the agent's working tree is
+not the calibration store.
 The adapter maps known read tools to `read`, delete/remove tools to
 `destructive`, and unknown tools (including Bash) to `write`. It maps `pause`
 to Claude's `ask` and `escalate` to `deny`. Configure a fail-closed host for
@@ -97,7 +104,7 @@ that external label:
 
 ```text
 echo '{"task_type":"refactor","confidence":0.82,"correct":false}' |
-  agent-escalation-gate record --state .agent-escalation-gate.json
+  agent-escalation-gate record
 ```
 
 `confidence` may be omitted; that outcome is stored in the `unknown` bucket but
