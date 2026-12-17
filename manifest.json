@@ -1,0 +1,16 @@
+{
+  "name": "agent-escalation-gate",
+  "version": "0.1.0",
+  "description": "Pre-tool decisions calibrated from externally labeled task outcomes.",
+  "license": "MIT",
+  "commands": {
+    "hook": {
+      "executable": "agent-escalation-gate",
+      "arguments": ["hook"]
+    }
+  },
+  "protocol": {
+    "input": "json-stdin",
+    "output": "json-stdout"
+  }
+}

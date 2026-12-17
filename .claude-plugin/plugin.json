@@ -1,0 +1,6 @@
+{
+  "name": "agent-escalation-gate",
+  "version": "0.1.0",
+  "description": "Externally calibrated pre-tool escalation for agent actions.",
+  "author": {"name": "Sairam Yeturi"}
+}

@@ -1,0 +1,18 @@
+[package]
+name = "agent-escalation-gate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Externally calibrated pre-tool escalation gate for coding agents"
+license = "MIT"
+readme = "README.md"
+keywords = ["agent", "tool", "safety", "calibration"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+strip = true

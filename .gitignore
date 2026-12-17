@@ -1,0 +1,5 @@
+/target/
+/.agent-escalation-gate.json
+/agent-escalation-gate-state.json
+*.tmp/
+agent-escalation-gate-state.json
